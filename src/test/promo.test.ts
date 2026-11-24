@@ -46,3 +46,24 @@ describe("horário por dia", () => {
   it("quarta 17:00 abre hoje às 18:00", () => expect(P.storeStatus(st, { dow: 3, time: "17:00" }).label).toBe("Fechado · abre hoje às 18:00"));
   it("sexta 18:00-02:00 continua aberta sábado 01:00", () => expect(P.storeStatus(st, { dow: 6, time: "01:00" }).open).toBe(true));
 });
+
+describe("baixa automática como entregue", () => {
+  const now = new Date("2026-11-24T18:00:00Z").getTime();
+  const ago = (mins: number) => new Date(now - mins * 60000).toISOString();
+  it("dá baixa automática após 2 horas em pedido aguardando", () => {
+    expect(P.shouldAutoDeliver({ status: "aguardando", created_at: ago(120) }, { auto_deliver_hours_enabled: "1", auto_deliver_hours: "2" }, now)).toBe(true);
+  });
+  it("não dá baixa antes de 2 horas", () => {
+    expect(P.shouldAutoDeliver({ status: "aguardando", created_at: ago(119) }, { auto_deliver_hours_enabled: "1", auto_deliver_hours: "2" }, now)).toBe(false);
+  });
+  it("respeita quando a baixa automática por horas está desativada", () => {
+    expect(P.shouldAutoDeliver({ status: "aguardando", created_at: ago(300) }, { auto_deliver_hours_enabled: "0", auto_deliver_hours: "2" }, now)).toBe(false);
+  });
+  it("mantém baixa de 40 min quando o pedido saiu para entrega", () => {
+    expect(P.shouldAutoDeliver({ status: "saiu", created_at: ago(50), out_for_delivery_at: ago(40) }, { auto_deliver_hours_enabled: "0", auto_deliver_minutes: "40" }, now)).toBe(true);
+  });
+  it("nunca mexe em pedido já entregue ou cancelado", () => {
+    expect(P.shouldAutoDeliver({ status: "entregue", created_at: ago(300) }, { auto_deliver_hours_enabled: "1", auto_deliver_hours: "2" }, now)).toBe(false);
+    expect(P.shouldAutoDeliver({ status: "cancelado", created_at: ago(300) }, { auto_deliver_hours_enabled: "1", auto_deliver_hours: "2" }, now)).toBe(false);
+  });
+});

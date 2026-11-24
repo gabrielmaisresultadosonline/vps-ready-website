@@ -19,6 +19,7 @@
         hero_image: '', logo: '', favicon: '', open_time: '00:00', close_time: '23:59', store_open: '1',
         min_order: '0', free_delivery_above: '0', payment_methods: 'Pix,Dinheiro,Cartão', show_sold_out: '1',
         store_address: 'Av. Mauá, 1000', store_city: 'São Leopoldo, RS', store_lat: '-29.7604', store_lng: '-51.1472', auto_deliver_minutes: '40',
+        auto_deliver_hours_enabled: '1', auto_deliver_hours: '2',
       },
       categories: [{ id: 1, name: 'ALCOÓLICOS', active: true, sort_order: 0 }, { id: 2, name: 'NÃO ALCOÓLICOS', active: true, sort_order: 1 }, { id: 3, name: 'ITENS VARIADOS', active: true, sort_order: 2 }],
       products: [
@@ -110,8 +111,10 @@
     o.status = status; o.payment_status = ps;
   }
   function autoDeliver() {
-    var mins = num(db.settings.auto_deliver_minutes) || 40;
-    db.orders.forEach(function (o) { if (o.status === 'saiu' && o.out_for_delivery_at && Date.now() - new Date(o.out_for_delivery_at) >= mins * 6e4) setStatus(o.id, 'entregue'); });
+    var fn = window.NSDPromo && window.NSDPromo.shouldAutoDeliver;
+    db.orders.forEach(function (o) {
+      if (fn ? fn(o, db.settings) : (o.status === 'saiu' && o.out_for_delivery_at && Date.now() - new Date(o.out_for_delivery_at) >= (num(db.settings.auto_deliver_minutes) || 40) * 6e4)) setStatus(o.id, 'entregue');
+    });
   }
   function isOpen() { return window.NSDPromo.storeStatus(db.settings).open; }
   function inRange(d, q) { var f = q.get('from') || '1900-01-01', t = q.get('to') || '2999-12-31'; return d >= f && d <= t; }
@@ -126,7 +129,7 @@
     }
     if (path === 'auth/logout') { db.logged = false; return { ok: true }; }
     // ---------- público ----------
-    if (path === 'public/version') return { version: '2026.11.20-1 · cupom com fonte grossa e maior' };
+    if (path === 'public/version') return { version: '2026.11.24-1 · baixa em lote, botão Entregue e baixa automática 2h' };
     if (path === 'public/store') {
       var show = s.show_sold_out === '1';
       return {
@@ -249,8 +252,16 @@
       return {
         orders: db.orders.filter(function (o) { return dateOf(o.created_at) === td || ['aguardando', 'confirmado', 'preparo', 'saiu'].indexOf(o.status) >= 0; }),
         last_site_id: handle('GET', 'admin/orders/last', q, {}).id, auto_deliver_minutes: num(s.auto_deliver_minutes) || 40,
+        auto_deliver_hours_enabled: s.auto_deliver_hours_enabled !== '0', auto_deliver_hours: num(s.auto_deliver_hours) || 2,
         store: { address: s.store_address, lat: s.store_lat ? Number(s.store_lat) : null, lng: s.store_lng ? Number(s.store_lng) : null },
       };
+    }
+    if (path === 'orders/deliver-bulk') {
+      var ids = Array.isArray(body.ids) ? body.ids : [];
+      if (!ids.length) err('Selecione ao menos um pedido');
+      var cnt = 0;
+      ids.forEach(function (id) { var o = byId(db.orders, id); if (o && o.status !== 'entregue' && o.status !== 'cancelado') { setStatus(o.id, 'entregue'); cnt++; } });
+      return { ok: true, count: cnt };
     }
     if (path === 'orders/manual') {
       if (!body.items || !body.items.length) err('Adicione produtos');

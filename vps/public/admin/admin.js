@@ -175,11 +175,36 @@
       view.innerHTML = `<div class="live-top"><span class="live-dot"></span><b>AO VIVO</b><span class="muted" id="liveInfo">atualiza sozinho a cada 8 segundos</span><span class="spacer"></span>
         <button class="btn btn-ghost btn-sm" id="apBtn">${autoPrint() ? '🖨 Impressão automática: LIGADA' : '🖨 Impressão automática: desligada'}</button>
         <button class="btn btn-ghost btn-sm" id="soundBtn">${soundOn ? '🔔 Som ligado' : '🔕 Ativar som'}</button></div>
+        <div id="liveBulk" class="live-bulk" hidden></div>
         <div id="liveList" class="live-feed"></div>`;
       $('#soundBtn').onclick = () => { soundOn = !soundOn; localStorage.setItem('nsd_sound', soundOn ? '1' : '0'); if (soundOn) ding(); $('#soundBtn').textContent = soundOn ? '🔔 Som ligado' : '🔕 Ativar som'; };
       $('#apBtn').onclick = () => { localStorage.setItem('nsd_autoprint', autoPrint() ? '0' : '1'); $('#apBtn').textContent = autoPrint() ? '🖨 Impressão automática: LIGADA' : '🖨 Impressão automática: desligada'; toast(autoPrint() ? 'Vai imprimir sozinho ao aceitar o pedido' : 'Impressão automática desligada'); };
       const mins = (d) => Math.max(0, Math.round((Date.now() - new Date(d)) / 60000));
       const NEXT = { aguardando: ['preparo', '👨‍🍳 Em preparação'], confirmado: ['preparo', '👨‍🍳 Em preparação'], preparo: ['saiu', '🛵 Pedido a caminho'], saiu: ['entregue', '✅ Entregue'] };
+      const sel = new Set(); let activeIds = [];
+      const deliverMany = async (ids, label) => {
+        if (!ids.length) return toast('Nenhum pedido em andamento');
+        if (!confirm(`Dar baixa como Entregue em ${label}?`)) return;
+        const r = await api('/admin/orders/deliver-bulk', { method: 'POST', body: { ids } });
+        ids.forEach((id) => sel.delete(String(id)));
+        toast(`${r.count} pedido(s) marcados como Entregue ✓`); load();
+      };
+      const renderBulk = () => {
+        const bar = $('#liveBulk'); if (!bar) return;
+        if (!activeIds.length) { bar.hidden = true; bar.innerHTML = ''; return; }
+        bar.hidden = false;
+        bar.innerHTML = `<label class="chk-inline"><input type="checkbox" id="selAll" ${sel.size && sel.size === activeIds.length ? 'checked' : ''}> <span>Selecionar todos (${activeIds.length})</span></label>
+          <span class="spacer"></span>
+          ${sel.size ? `<button class="btn btn-ok btn-sm" id="deliverSel">✅ Dar baixa nos marcados (${sel.size})</button>` : ''}
+          <button class="btn btn-ok btn-sm" id="deliverAll">✅ Dar baixa em todos (${activeIds.length})</button>`;
+        $('#selAll').onchange = (e) => {
+          if (e.target.checked) activeIds.forEach((id) => sel.add(id)); else sel.clear();
+          $('#liveList').querySelectorAll('[data-pick]').forEach((c) => { c.checked = sel.has(c.dataset.pick); c.closest('.live-card').classList.toggle('is-sel', c.checked); });
+          renderBulk();
+        };
+        if ($('#deliverSel')) $('#deliverSel').onclick = () => deliverMany([...sel], `${sel.size} pedido(s) marcado(s)`);
+        $('#deliverAll').onclick = () => deliverMany(activeIds, `todos os ${activeIds.length} pedidos em andamento`);
+      };
       const load = async () => {
         if (!document.getElementById('liveList')) return;
         const d = await api('/admin/orders/live'); cache(d.orders);
@@ -187,9 +212,16 @@
         d.orders.sort((x, y) => rank(x) - rank(y) || new Date(y.created_at) - new Date(x.created_at));
         const seenBefore = window._liveSeen || new Set(); window._liveSeen = new Set(d.orders.map((o) => o.id));
         const active = d.orders.filter((o) => !['entregue', 'cancelado'].includes(o.status));
-        $('#liveInfo').textContent = `${active.length} em andamento · ${d.orders.filter((o) => o.status === 'entregue').length} entregues hoje`;
-        $('#liveList').innerHTML = d.orders.map((o) => `<div class="live-card st-${o.status}${seenBefore.size && !seenBefore.has(o.id) ? ' is-new' : ''}" data-id="${o.id}">
-          <div class="row"><b class="ln">#${String(o.order_number).padStart(6, '0')}</b>${pill(o.status)}</div>
+        activeIds = active.map((o) => String(o.id));
+        for (const id of [...sel]) if (!activeIds.includes(id)) sel.delete(id);
+        const autoTxt = d.auto_deliver_hours_enabled !== false ? ` · baixa automática após ${d.auto_deliver_hours || 2}h` : '';
+        $('#liveInfo').textContent = `${active.length} em andamento · ${d.orders.filter((o) => o.status === 'entregue').length} entregues hoje${autoTxt}`;
+        renderBulk();
+        $('#liveList').innerHTML = d.orders.map((o) => {
+          const open = !['entregue', 'cancelado'].includes(o.status);
+          const picked = open && sel.has(String(o.id));
+          return `<div class="live-card st-${o.status}${seenBefore.size && !seenBefore.has(o.id) ? ' is-new' : ''}${picked ? ' is-sel' : ''}" data-id="${o.id}">
+          <div class="row">${open ? `<label class="card-chk"><input type="checkbox" data-pick="${o.id}" ${picked ? 'checked' : ''}><b class="ln">#${String(o.order_number).padStart(6, '0')}</b></label>` : `<b class="ln">#${String(o.order_number).padStart(6, '0')}</b>`}${pill(o.status)}</div>
           <div><b>${esc(o.customer_name)}</b> <span class="muted">${esc(o.customer_phone || '')}</span></div>
           <div class="muted">${esc(o.neighborhood_name || (o.source === 'manual' ? 'Venda manual' : ''))} ${esc(o.address || '')}</div>
           <div class="items">${o.items.map((i) => `${i.quantity}× ${esc(i.name)}`).join(' · ')}</div>
@@ -197,11 +229,14 @@
           <div class="row"><b>${brl(o.total)}</b><span class="muted">${esc(o.payment_method || '')} · há ${mins(o.created_at)} min</span></div>
           ${troco(o)}
           ${o.status === 'saiu' && o.out_for_delivery_at ? `<div class="muted">🛵 Saiu há ${mins(o.out_for_delivery_at)} min · baixa automática em ${Math.max(0, d.auto_deliver_minutes - mins(o.out_for_delivery_at))} min</div>` : ''}
-          <div class="actions">${NEXT[o.status] ? `<button class="btn btn-primary btn-sm" data-go="${NEXT[o.status][0]}">${NEXT[o.status][1]}</button>` : ''}
+          <div class="actions">${NEXT[o.status] ? (NEXT[o.status][0] === 'entregue'
+            ? `<button class="btn btn-ok btn-sm" data-go="entregue">✅ Entregue</button>`
+            : `<button class="btn btn-primary btn-sm" data-go="${NEXT[o.status][0]}">${NEXT[o.status][1]}</button><button class="btn btn-ok btn-sm" data-go="entregue">✅ Entregue</button>`) : ''}
             <select class="btn btn-ghost btn-sm" data-set><option value="">Alterar…</option>${Object.entries(STATUS).filter(([k]) => k !== o.status).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>
             ${o.customer_phone ? `<a class="btn btn-ghost btn-sm" target="_blank" href="https://wa.me/55${o.customer_phone.replace(/^55/, '')}">WhatsApp</a>` : ''}
             <button class="btn btn-ghost btn-sm" data-print>🖨 Imprimir</button>
-            <button class="btn btn-ghost btn-sm" data-del>Excluir</button></div></div>`).join('') || '<p class="muted">Nenhum pedido hoje ainda.</p>';
+            <button class="btn btn-ghost btn-sm" data-del>Excluir</button></div></div>`;
+        }).join('') || '<p class="muted">Nenhum pedido hoje ainda.</p>';
       };
       const setSt = async (id, st) => {
         if (st === 'cancelado' && !confirm('Cancelar pedido? Se já confirmado, o estoque volta.')) return;
@@ -215,27 +250,62 @@
         if (e.target.dataset.go) setSt(id, e.target.dataset.go);
         if (e.target.hasAttribute('data-del') && confirm('Excluir este pedido de vez? O estoque volta e o lançamento financeiro some.')) { await api('/admin/orders/' + id, { method: 'DELETE' }); toast('Pedido excluído'); load(); }
       };
-      $('#liveList').onchange = (e) => { const card = e.target.closest('[data-id]'); if (e.target.hasAttribute('data-set') && e.target.value) setSt(card.dataset.id, e.target.value); };
+      $('#liveList').onchange = (e) => {
+        const card = e.target.closest('[data-id]'); if (!card) return;
+        if (e.target.dataset.pick) {
+          if (e.target.checked) sel.add(e.target.dataset.pick); else sel.delete(e.target.dataset.pick);
+          card.classList.toggle('is-sel', e.target.checked); renderBulk(); return;
+        }
+        if (e.target.hasAttribute('data-set') && e.target.value) setSt(card.dataset.id, e.target.value);
+      };
       liveRefresh = load; await load();
     },
 
     async pedidos() {
-      view.innerHTML = `<div class="toolbar"><div class="field"><label>Status</label><select id="st"><option value="">Todos</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>${periodSelect()}<a class="btn btn-primary" href="#venda">+ Venda manual</a></div><div id="list"></div>`;
+      view.innerHTML = `<div class="toolbar"><div class="field"><label>Status</label><select id="st"><option value="">Todos</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>${periodSelect()}<a class="btn btn-primary" href="#venda">+ Venda manual</a></div><div id="pedBulk" class="live-bulk" hidden></div><div id="list"></div>`;
+      const sel = new Set(); let openIds = [];
+      const deliverMany = async (ids, label) => {
+        if (!ids.length) return;
+        if (!confirm(`Dar baixa como Entregue em ${label}?`)) return;
+        const r = await api('/admin/orders/deliver-bulk', { method: 'POST', body: { ids } });
+        ids.forEach((id) => sel.delete(String(id)));
+        toast(`${r.count} pedido(s) marcados como Entregue ✓`); load();
+      };
+      const renderBulk = () => {
+        const bar = $('#pedBulk'); if (!bar) return;
+        if (!openIds.length) { bar.hidden = true; bar.innerHTML = ''; return; }
+        bar.hidden = false;
+        bar.innerHTML = `<label class="chk-inline"><input type="checkbox" id="pedSelAll" ${sel.size && sel.size === openIds.length ? 'checked' : ''}> <span>Selecionar em andamento (${openIds.length})</span></label>
+          <span class="spacer"></span>
+          ${sel.size ? `<button class="btn btn-ok btn-sm" id="pedDeliverSel">✅ Dar baixa nos marcados (${sel.size})</button>` : ''}
+          <button class="btn btn-ok btn-sm" id="pedDeliverAll">✅ Dar baixa em todos (${openIds.length})</button>`;
+        const sync = (on) => { if (on) openIds.forEach((id) => sel.add(id)); else sel.clear(); $('#list').querySelectorAll('[data-pick]').forEach((c) => (c.checked = sel.has(c.dataset.pick))); const ha = $('#pedAll'); if (ha) ha.checked = !!sel.size && sel.size === openIds.length; renderBulk(); };
+        $('#pedSelAll').onchange = (e) => sync(e.target.checked);
+        if ($('#pedDeliverSel')) $('#pedDeliverSel').onclick = () => deliverMany([...sel], `${sel.size} pedido(s) marcado(s)`);
+        $('#pedDeliverAll').onclick = () => deliverMany(openIds, `todos os ${openIds.length} pedidos em andamento`);
+      };
       const load = async () => {
         const [from, to] = range(); const rows = await api(`/admin/orders?status=${$('#st').value}&from=${from}&to=${to}`); cache(rows);
-        $('#list').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Cliente</th><th>Itens</th><th>Valores</th><th>Status</th><th>Pagamento</th><th>Ações</th></tr></thead><tbody>
-          ${rows.map((o) => `<tr><td><b>#${String(o.order_number).padStart(6, '0')}</b><br><span class="muted">${dt(o.created_at)}<br>${o.source === 'manual' ? 'Manual' : 'Site'}</span></td>
+        openIds = rows.filter((o) => !['entregue', 'cancelado'].includes(o.status)).map((o) => String(o.id));
+        for (const id of [...sel]) if (!openIds.includes(id)) sel.delete(id);
+        renderBulk();
+        $('#list').innerHTML = `<div class="table-wrap"><table><thead><tr><th style="width:34px"><input type="checkbox" id="pedAll" aria-label="Selecionar todos" ${openIds.length && sel.size === openIds.length ? 'checked' : ''} ${openIds.length ? '' : 'disabled'}></th><th>Pedido</th><th>Cliente</th><th>Itens</th><th>Valores</th><th>Status</th><th>Pagamento</th><th>Ações</th></tr></thead><tbody>
+          ${rows.map((o) => { const open = !['entregue', 'cancelado'].includes(o.status); return `<tr><td>${open ? `<input type="checkbox" data-pick="${o.id}" ${sel.has(String(o.id)) ? 'checked' : ''}>` : ''}</td><td><b>#${String(o.order_number).padStart(6, '0')}</b><br><span class="muted">${dt(o.created_at)}<br>${o.source === 'manual' ? 'Manual' : 'Site'}</span></td>
             <td>${esc(o.customer_name)}<br><span class="muted">${esc(o.customer_phone || '')}<br>${esc(o.neighborhood_name || '')} ${esc(o.address || '')}</span></td>
             <td>${o.items.map((i) => `${i.quantity}× ${esc(i.name)}${i.promotion ? ` <span class="pill pink" title="${esc(i.promotion)}">🎉 ${brl(i.unit_price)}</span>` : ""}`).join('<br>')}</td>
             <td>Produtos ${brl(o.subtotal)}<br>Entrega ${brl(o.delivery_fee)}<br><b>Total ${brl(o.total)}</b><br><span class="muted">Custo ${brl(o.cost)} · Lucro ${brl(o.subtotal - o.cost)}</span></td>
             <td>${pill(o.status)}</td><td><span class="pill ${o.payment_status === 'pago' ? 'ok' : ''}">${o.payment_status}</span><br><span class="muted">${esc(o.payment_method || '')}</span>${troco(o)}</td>
             <td><div class="actions">
+              ${open ? `<button class="btn btn-ok btn-sm" data-done="${o.id}">✅ Entregue</button>` : ''}
               <select data-status="${o.id}" class="btn btn-ghost btn-sm">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === o.status ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>
               ${o.status !== 'cancelado' ? `<button class="btn btn-ghost btn-sm" data-pay="${o.id}" data-cur="${o.payment_status}" data-st="${o.status}">${o.payment_status === 'pago' ? 'Marcar pendente' : 'Marcar pago'}</button>` : ''}
               ${o.customer_phone ? `<a class="btn btn-ghost btn-sm" target="_blank" href="https://wa.me/55${o.customer_phone.replace(/^55/, '')}">WhatsApp</a>` : ''}
               <button class="btn btn-ghost btn-sm" data-print="${o.id}">🖨 Imprimir</button>
-              <button class="btn btn-ghost btn-sm" data-del="${o.id}">Excluir</button></div></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nenhum pedido.</td></tr>'}
+              <button class="btn btn-ghost btn-sm" data-del="${o.id}">Excluir</button></div></td></tr>`; }).join('') || '<tr><td colspan="8" class="muted">Nenhum pedido.</td></tr>'}
           </tbody></table></div>`;
+        const ha = $('#pedAll'); if (ha) ha.onchange = () => { if (ha.checked) openIds.forEach((id) => sel.add(id)); else sel.clear(); $('#list').querySelectorAll('[data-pick]').forEach((c) => (c.checked = sel.has(c.dataset.pick))); renderBulk(); };
+        $('#list').querySelectorAll('[data-pick]').forEach((c) => (c.onchange = () => { if (c.checked) sel.add(c.dataset.pick); else sel.delete(c.dataset.pick); if (ha) ha.checked = !!sel.size && sel.size === openIds.length; renderBulk(); }));
+        $('#list').querySelectorAll('[data-done]').forEach((b) => (b.onclick = async () => { await api('/admin/orders/' + b.dataset.done, { method: 'PUT', body: { status: 'entregue' } }); toast('Marcado como Entregue ✓'); load(); }));
         $('#list').querySelectorAll('[data-status]').forEach((s) => (s.onchange = async () => {
           if (s.value === 'cancelado' && !confirm('Cancelar pedido? Se já confirmado, o estoque será estornado.')) return load();
           await api('/admin/orders/' + s.dataset.status, { method: 'PUT', body: { status: s.value } }); toast('Status atualizado ✓'); load();
@@ -613,7 +683,9 @@
         <li>Ao chegar pedido, em <b>qualquer tela do painel</b> abre uma janela no meio da tela com os dados do pedido e toca um <b>som</b> que repete até você clicar em “Ver pedido” ou “Fechar”.</li>
         <li>O botão 🔔/🔕 liga ou desliga o som. Os navegadores só tocam som depois de você clicar uma vez na página.</li>
         <li><b>Lista ao vivo</b>: os pedidos novos entram no topo com destaque piscando; os em andamento ficam primeiro e os entregues/cancelados no fim.</li>
-        <li>Botão principal muda o pedido passo a passo: <b>Recebido → Em preparação → A caminho</b>. Quando fica “A caminho”, depois do tempo configurado (padrão 40 min) ele vira <b>Entregue</b> automaticamente.</li>
+        <li>Botão principal muda o pedido passo a passo: <b>Recebido → Em preparação → A caminho</b>. Ao lado há o botão verde <b>✅ Entregue</b> para dar baixa direto em 1 clique.</li>
+        <li><b>Dar baixa em vários pedidos:</b> marque as caixinhas nos pedidos (ou clique em <b>Selecionar todos</b>) e clique em <b>✅ Dar baixa nos marcados</b> ou <b>✅ Dar baixa em todos</b>.</li>
+        <li><b>Baixa automática:</b> qualquer pedido em andamento vira <b>Entregue</b> sozinho depois do tempo em horas configurado (padrão <b>2 horas</b>), e pedidos “A caminho” também dão baixa após os minutos configurados (padrão 40 min).</li>
         <li>“Alterar…” volta ou muda o status, inclusive <b>Cancelar</b>. “Excluir” apaga o pedido e devolve o estoque.</li>
         <li>Pagamento em dinheiro mostra o <b>troco</b>: “Troco para R$ 100 → levar R$ 87,50”.</li></ul>`)}
       ${sec('🧾', 'Pedidos / Vendas', 'pedidos', `<ul><li>Lista completa com filtro por status e período.</li><li>Mostra itens, subtotal, entrega, total, custo, lucro, forma de pagamento e troco.</li>
@@ -662,7 +734,8 @@
         <li>Lance despesas como aluguel, luz, motoboy, embalagens, com categoria e forma de pagamento.</li><li>Filtre por período e veja saldo.</li></ul>`)}
       ${sec('👥', 'Clientes', 'clientes', `<p>Clientes são salvos automaticamente pelo telefone a cada pedido: nome, endereço, quantidade de pedidos, total gasto e último pedido. Clique para falar no WhatsApp.</p>`)}
       ${sec('⚙️', 'Configurações', 'configuracoes', `<ul><li><b>WhatsApp</b> que recebe os pedidos (com 55 + DDD).</li><li><b>Formas de pagamento</b> (ex.: Pix, Dinheiro, Cartão). Com “Dinheiro”, o cliente informa se precisa de troco e o sistema calcula.</li>
-        <li><b>Endereço da loja</b>: usado nos dados da loja. <b>Minutos para baixa automática</b> (padrão 40).</li>
+        <li><b>Endereço da loja</b>: usado nos dados da loja.</li>
+        <li><b>Baixa automática como entregue</b>: ative ou desative a baixa automática por horas (padrão <b>2 horas</b> após o pedido ser feito) e ajuste os minutos após “A caminho” (padrão 40 min).</li>
         <li><b>Horário por dia da semana</b>: para cada dia (segunda a domingo) escolha Aberto ou Fechado e o horário “de … até …”. Dias que não trabalha, marque Fechado. Se o horário passa da meia-noite (ex.: 18:00 até 02:00) também funciona. A loja mostra “Aberto até 23:59” (o horário do dia) ou “Fechado · abre amanhã às 18:00”. O Modo pode forçar aberto/fechado. Mostrar ou esconder esgotados.</li><li>Banner, logo e favicon. Trocar sua senha.</li>
         <li><b>Zerar dados</b>: apaga estoque, pedidos, financeiro e/ou produtos para começar do zero. Pede a sua senha e uma confirmação.</li></ul>`)}
       ${sec('🛒', 'Como o cliente compra', '', `<ol><li>Na loja (ou pelo QR Code), vê os destaques do dia no topo, escolhe os produtos — os preços de promoção do dia já aparecem — e toca em “Finalizar pedido”.</li><li>Preenche nome, WhatsApp, bairro, endereço e forma de pagamento (e troco, se for dinheiro).</li>
@@ -671,13 +744,18 @@
     },
     async configuracoes() {
       const s = await api('/admin/settings');
+      if (!s.auto_deliver_hours) s.auto_deliver_hours = '2';
+      if (!s.auto_deliver_minutes) s.auto_deliver_minutes = '40';
       const f = (k, l, t = 'text', extra = '') => `<div class="field"><label>${l}</label><input name="${k}" type="${t}" value="${esc(s[k] || '')}" ${extra}></div>`;
       view.innerHTML = `<form id="cfg" class="cols">
         <div class="panel form"><h3 class="field full">Loja e WhatsApp</h3>${f('store_name', 'Nome da loja')}${f('tagline', 'Texto do cabeçalho')}
           ${f('whatsapp', 'WhatsApp que recebe pedidos (com DDI e DDD, ex. 5551999999999)', 'tel')}${f('payment_methods', 'Formas de pagamento (separadas por vírgula)')}</div>
-        <div class="panel form"><h3 class="field full">Endereço da loja</h3>${f('store_address', 'Rua e número da loja')}${f('store_city', 'Cidade, UF')}
-          ${f('auto_deliver_minutes', 'Minutos para baixa automática como entregue', 'number', 'min="5"')}
-          <p class="muted field full"></p></div>
+        <div class="panel form"><h3 class="field full">Endereço da loja</h3>${f('store_address', 'Rua e número da loja')}${f('store_city', 'Cidade, UF')}</div>
+        <div class="panel form"><h3 class="field full">⏱ Baixa automática como entregue</h3>
+          <div class="field full"><label>Baixa automática após o tempo em horas</label><select name="auto_deliver_hours_enabled"><option value="1">✅ Ativada (dar baixa sozinho)</option><option value="0" ${s.auto_deliver_hours_enabled === '0' ? 'selected' : ''}>⛔ Desativada</option></select></div>
+          ${f('auto_deliver_hours', 'Dar baixa automática após (horas)', 'number', 'min="1" step="1"')}
+          ${f('auto_deliver_minutes', 'Após “A caminho”, dar baixa em (minutos)', 'number', 'min="5" step="1"')}
+          <p class="muted field full">Com a opção ativada, qualquer pedido em andamento vira <b>Entregue</b> sozinho depois do tempo escolhido (padrão: 2 horas). Se clicar em “A caminho”, também dá baixa após os minutos configurados.</p></div>
         <div class="panel form"><h3 class="field full">Horário de funcionamento por dia</h3>
           <div class="field full week">${window.NSDPromo.weekHours(s).map((d) => `<div class="wk" data-dow="${d.dow}"><b>${window.NSDPromo.DAYS[d.dow]}</b>
             <select data-k="open"><option value="1">Aberto</option><option value="0" ${d.open ? '' : 'selected'}>Fechado</option></select>

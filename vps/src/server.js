@@ -467,6 +467,21 @@ A.put('/orders/:id', wrap(async (req, res) => {
   await tx((c) => setOrderStatus(c, req.params.id, req.body.status, req.user.name, req.body.payment_status));
   res.json({ ok: true });
 }));
+A.post('/orders/deliver-bulk', wrap(async (req, res) => {
+  const ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))] : [];
+  if (!ids.length) throw bad('Selecione ao menos um pedido');
+  const count = await tx(async (c) => {
+    let n = 0;
+    for (const id of ids) {
+      const row = (await c.query('SELECT status FROM orders WHERE id=$1 FOR UPDATE', [id])).rows[0];
+      if (!row || row.status === 'entregue' || row.status === 'cancelado') continue;
+      await setOrderStatus(c, id, 'entregue', req.user.name);
+      n++;
+    }
+    return n;
+  });
+  res.json({ ok: true, count });
+}));
 // Excluir pedido: devolve o estoque e remove o lançamento financeiro antes de apagar
 A.delete('/orders/:id', wrap(async (req, res) => {
   await tx(async (c) => {
@@ -494,6 +509,7 @@ A.get('/orders/live', wrap(async (req, res) => {
     q(`SELECT COALESCE(MAX(id),0) id FROM orders WHERE source='site'`),
   ]);
   res.json({ orders: rows.rows, last_site_id: last.rows[0].id, auto_deliver_minutes: num(s.auto_deliver_minutes) || 40,
+    auto_deliver_hours_enabled: s.auto_deliver_hours_enabled !== '0', auto_deliver_hours: num(s.auto_deliver_hours) || 2,
     store: { address: s.store_address, lat: s.store_lat ? Number(s.store_lat) : null, lng: s.store_lng ? Number(s.store_lng) : null } });
 }));
 A.get('/orders/last', wrap(async (req, res) => res.json((await q(`SELECT COALESCE(MAX(id),0) id FROM orders WHERE source='site'`)).rows[0])));
@@ -593,11 +609,17 @@ app.get('/api/health', (req, res) => res.json({ ok: true }));
 const APP_VERSION = (() => { try { return fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim(); } catch { return 'desconhecida'; } })();
 app.get('/api/public/version', (req, res) => res.json({ version: APP_VERSION }));
 
-// Baixa automática: pedido "a caminho" vira "entregue" após X minutos (padrão 40)
+// Baixa automática: "a caminho" após X min (padrão 40) e qualquer pedido em andamento após Y horas (padrão 2h, se ativado)
 async function autoDeliver() {
   try {
-    const mins = num((await getSettings()).auto_deliver_minutes) || 40;
-    const r = await q(`SELECT id FROM orders WHERE status='saiu' AND out_for_delivery_at < now() - ($1 || ' minutes')::interval`, [String(mins)]);
+    const s = await getSettings();
+    const mins = num(s.auto_deliver_minutes) || 40;
+    const hrsOn = s.auto_deliver_hours_enabled !== '0';
+    const hrs = num(s.auto_deliver_hours) || 2;
+    const r = hrsOn
+      ? await q(`SELECT id FROM orders WHERE (status='saiu' AND out_for_delivery_at < now() - ($1 || ' minutes')::interval)
+          OR (status IN ('aguardando','confirmado','preparo','saiu') AND created_at < now() - ($2 || ' hours')::interval)`, [String(mins), String(hrs)])
+      : await q(`SELECT id FROM orders WHERE status='saiu' AND out_for_delivery_at < now() - ($1 || ' minutes')::interval`, [String(mins)]);
     for (const o of r.rows) await tx((c) => setOrderStatus(c, o.id, 'entregue', 'automático'));
   } catch (e) { console.error('autoDeliver', e.message); }
 }
@@ -605,6 +627,6 @@ setInterval(autoDeliver, 60 * 1000);
 
 // Garante colunas novas no banco (só ADICIONA, nunca apaga dados)
 pool.query(fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8'))
-  .then(() => console.log('Banco verificado'))
+  .then(() => { console.log('Banco verificado'); autoDeliver(); })
   .catch((e) => console.error('Aviso schema:', e.message));
 app.listen(PORT, '127.0.0.1', () => console.log(`No Silva Drinks rodando em http://127.0.0.1:${PORT}`));

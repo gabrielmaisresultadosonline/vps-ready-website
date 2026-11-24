@@ -80,7 +80,20 @@
     for (var i = 1; i <= 7; i++) { var d = w[(n.dow + i) % 7]; if (d.open) return { open: false, label: 'Fechado · abre ' + (i === 1 ? 'amanhã' : DAYS[d.dow].toLowerCase()) + ' às ' + d.from }; }
     return { open: false, label: 'Fechado' };
   }
-  var api = { weekHours: weekHours, storeStatus: storeStatus, TZ: TZ, DAYS: DAYS, spNow: spNow, promoActive: promoActive, promoMap: promoMap, groupTotal: groupTotal, priceCart: priceCart, dayHighlights: dayHighlights };
+  // Baixa automática: "saiu" após X min (padrão 40) ou qualquer pedido em andamento após Y horas (padrão 2h, quando ativado)
+  function shouldAutoDeliver(o, st, nowMs) {
+    if (!o || o.status === 'entregue' || o.status === 'cancelado') return false;
+    var now = nowMs != null ? nowMs : Date.now();
+    st = st || {};
+    var mins = Number(st.auto_deliver_minutes) || 40;
+    if (o.status === 'saiu' && o.out_for_delivery_at && now - new Date(o.out_for_delivery_at).getTime() >= mins * 60000) return true;
+    var on = st.auto_deliver_hours_enabled !== '0';
+    var hrs = Number(st.auto_deliver_hours);
+    if (!isFinite(hrs) || hrs <= 0) hrs = 2;
+    if (on && o.created_at && now - new Date(o.created_at).getTime() >= hrs * 3600000) return true;
+    return false;
+  }
+  var api = { weekHours: weekHours, storeStatus: storeStatus, shouldAutoDeliver: shouldAutoDeliver, TZ: TZ, DAYS: DAYS, spNow: spNow, promoActive: promoActive, promoMap: promoMap, groupTotal: groupTotal, priceCart: priceCart, dayHighlights: dayHighlights };
   root.NSDPromo = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
