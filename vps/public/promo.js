@@ -35,7 +35,7 @@
   }
   // lines: [{product_id, quantity, price, name}] -> itens com preço final (pode dividir uma linha em 2 preços)
   function priceCart(lines, promos, n) {
-    var m = promoMap(promos, n || spNow()), out = [], groups = {};
+    var m = promoMap(promos, n || spNow()), out = [], groups = {}, promoQty = {};
     lines.forEach(function (l) {
       var pr = m[l.product_id];
       if (!pr) out.push({ product_id: l.product_id, name: l.name, quantity: l.quantity, unit_price: r2(l.price), base_price: r2(l.price), promotion: null });
@@ -44,6 +44,7 @@
     Object.keys(groups).forEach(function (k) {
       var g = groups[k], pr = g.pr, p1 = Number(pr.price1), p2 = Number(pr.price2) > 0 ? Number(pr.price2) : p1 * 2;
       var total = g.lines.reduce(function (a, l) { return a + l.quantity; }, 0), pairs = Math.floor(total / 2) * 2, used = 0;
+      promoQty[pr.id] = total;
       g.lines.forEach(function (l) {
         var inPair = Math.max(0, Math.min(l.quantity, pairs - used)), single = l.quantity - inPair; used += l.quantity;
         var base = { product_id: l.product_id, name: l.name, base_price: r2(l.price), promotion: pr.name, promotion_id: pr.id };
@@ -53,7 +54,22 @@
     });
     var subtotal = r2(out.reduce(function (a, x) { return a + x.unit_price * x.quantity; }, 0));
     var original = r2(out.reduce(function (a, x) { return a + x.base_price * x.quantity; }, 0));
-    return { items: out, subtotal: subtotal, discount: r2(Math.max(0, original - subtotal)) };
+    return { items: out, subtotal: subtotal, discount: r2(Math.max(0, original - subtotal)), promotion_quantities: promoQty };
+  }
+  // Entrega: a promoção só zera a taxa no bairro marcado e ao atingir a quantidade de itens participantes.
+  // A regra geral de entrega grátis acima de um valor continua valendo normalmente.
+  function deliveryInfo(priced, promos, neighborhoodId, baseFee, freeAbove) {
+    var base = r2(baseFee), byTotal = Number(freeAbove) > 0 && Number(priced.subtotal) >= Number(freeAbove);
+    var nb = Number(neighborhoodId), quantities = priced.promotion_quantities || {}, winner = null;
+    Object.keys(quantities).forEach(function (id) {
+      var pr = (promos || []).find(function (p) { return String(p.id) === String(id); });
+      var enabled = pr && (pr.free_delivery_enabled === true || pr.free_delivery_enabled === 1 || pr.free_delivery_enabled === '1');
+      var min = Math.max(1, Math.floor(Number(pr && pr.free_delivery_min_qty) || 2));
+      var nbs = (pr && pr.free_delivery_neighborhood_ids || []).map(Number);
+      if (enabled && nbs.indexOf(nb) >= 0 && quantities[id] >= min && (!winner || (Number(pr.priority) || 0) < (Number(winner.priority) || 0))) winner = pr;
+    });
+    var free = byTotal || !!winner || base === 0;
+    return { fee: free ? 0 : base, free: free, promotion: winner ? winner.name : null, delivery_discount: free ? base : 0 };
   }
   // Destaques do dia: os do dia de hoje; se não houver, os gerais (sem dia marcado); senão nenhum
   function dayHighlights(list, n) {
@@ -93,7 +109,7 @@
     if (on && o.created_at && now - new Date(o.created_at).getTime() >= hrs * 3600000) return true;
     return false;
   }
-  var api = { weekHours: weekHours, storeStatus: storeStatus, shouldAutoDeliver: shouldAutoDeliver, TZ: TZ, DAYS: DAYS, spNow: spNow, promoActive: promoActive, promoMap: promoMap, groupTotal: groupTotal, priceCart: priceCart, dayHighlights: dayHighlights };
+  var api = { weekHours: weekHours, storeStatus: storeStatus, shouldAutoDeliver: shouldAutoDeliver, TZ: TZ, DAYS: DAYS, spNow: spNow, promoActive: promoActive, promoMap: promoMap, groupTotal: groupTotal, priceCart: priceCart, deliveryInfo: deliveryInfo, dayHighlights: dayHighlights };
   root.NSDPromo = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

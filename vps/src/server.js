@@ -127,8 +127,10 @@ app.get('/api/public/places/details', wrap(async (req, res) => {
 }));
 
 // ---------- Promoções e destaques ----------
-const PROMO_SQL = `SELECT p.*, COALESCE(array_agg(pp.product_id) FILTER (WHERE pp.product_id IS NOT NULL),'{}') product_ids
-  FROM promotions p LEFT JOIN promotion_products pp ON pp.promotion_id=p.id GROUP BY p.id ORDER BY p.priority,p.id`;
+const PROMO_SQL = `SELECT p.*,
+  COALESCE((SELECT array_agg(pp.product_id) FROM promotion_products pp WHERE pp.promotion_id=p.id),'{}') product_ids,
+  COALESCE((SELECT array_agg(pn.neighborhood_id) FROM promotion_neighborhoods pn WHERE pn.promotion_id=p.id),'{}') free_delivery_neighborhood_ids
+  FROM promotions p ORDER BY p.priority,p.id`;
 const loadPromos = async (db = pool) => (await db.query(PROMO_SQL)).rows;
 const HL_SQL = `SELECT h.*, p.name product_name, p.image product_image FROM highlights h JOIN products p ON p.id=h.product_id
   WHERE p.deleted_at IS NULL ORDER BY h.sort_order,h.id`;
@@ -152,7 +154,7 @@ app.get('/api/public/store', wrap(async (req, res) => {
     products: prods.rows.map((p) => ({ ...p, available: p.status === 'ativo' && p.stock_quantity > 0 })),
     neighborhoods: nbs.rows,
     now,
-    promotions: promos.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, days: p.days, price1: p.price1, price2: p.price2, start_time: p.start_time, end_time: p.end_time, start_date: p.start_date, end_date: p.end_date, active: p.active, priority: p.priority, product_ids: p.product_ids.filter((id) => visible.has(id)) })),
+    promotions: promos.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, days: p.days, price1: p.price1, price2: p.price2, start_time: p.start_time, end_time: p.end_time, start_date: p.start_date, end_date: p.end_date, active: p.active, priority: p.priority, free_delivery_enabled: p.free_delivery_enabled, free_delivery_min_qty: p.free_delivery_min_qty, free_delivery_neighborhood_ids: p.free_delivery_neighborhood_ids, product_ids: p.product_ids.filter((id) => visible.has(id)) })),
     highlights: PR.dayHighlights(hls.rows, now).filter((h) => visible.has(h.product_id)).map((h) => ({ id: h.id, product_id: h.product_id, name: h.product_name, image: h.image || h.product_image })),
   });
 }));
@@ -183,12 +185,14 @@ app.post('/api/public/orders', wrap(async (req, res) => {
       seen.set(p.id, p); raw.push({ product_id: p.id, quantity: qty, price, name: p.name });
     }
     // Preço final calculado SEMPRE aqui no servidor (dia e hora de São Paulo); o navegador não decide preço
-    const priced = PR.priceCart(raw, await loadPromos(client));
+    const promoList = await loadPromos(client);
+    const priced = PR.priceCart(raw, promoList);
     const subtotal = priced.subtotal;
     const lines = priced.items.map((x) => ({ p: seen.get(x.product_id), qty: x.quantity, price: x.unit_price, promo: x.promotion }));
     if (num(s.min_order) > 0 && subtotal < num(s.min_order)) throw bad(`Pedido mínimo: R$ ${num(s.min_order).toFixed(2)}`);
-    const fee = num(s.free_delivery_above) > 0 && subtotal >= num(s.free_delivery_above) ? 0 : num(nb.delivery_fee);
-    const total = subtotal + fee;
+    const delivery = PR.deliveryInfo(priced, promoList, nb.id, nb.delivery_fee, s.free_delivery_above);
+    const fee = delivery.fee;
+    const total = Math.round((subtotal + fee) * 100) / 100;
     const addr = [b.street, b.number, b.complement].filter(Boolean).join(', ') + (b.reference ? ` (Ref: ${b.reference})` : '');
     const cust = (await client.query(
       `INSERT INTO customers (name,phone,neighborhood_id,street,number,complement,reference,first_order_at,last_order_at)
@@ -218,7 +222,7 @@ app.post('/api/public/orders', wrap(async (req, res) => {
       b.complement ? `Complemento: ${b.complement}` : null, b.reference ? `Referência: ${b.reference}` : null, '',
       '*PRODUTOS:*', ...lines.map((l) => `${l.qty}x ${l.p.name} — ${brl(l.price * l.qty)}${l.promo ? ` 🎉 _${l.promo}_` : ''}`), '',
       priced.discount > 0 ? `Desconto promoção: -${brl(priced.discount)}` : null,
-      `Subtotal: ${brl(subtotal)}`, `Entrega: ${fee ? brl(fee) : 'Grátis'}`, `*TOTAL: ${brl(total)}*`,
+      `Subtotal: ${brl(subtotal)}`, `Entrega: ${fee ? brl(fee) : 'Grátis'}`, delivery.promotion ? `🚚 Entrega grátis pela promoção: ${delivery.promotion}` : null, `*TOTAL: ${brl(total)}*`,
       b.payment_method ? `Pagamento: ${b.payment_method}` : null,
       changeFor ? `Troco para: ${brl(changeFor)} → levar troco de *${brl(changeFor - total)}*` : (/dinheiro/i.test(b.payment_method || '') ? 'Não precisa de troco' : null),
       b.notes ? `\nObservações: ${b.notes}` : null, '', 'Aguardamos confirmação!',
@@ -355,15 +359,21 @@ async function savePromo(req, res) {
   if (!(price1 > 0)) throw bad('Informe o preço de 1 unidade');
   if (price2 !== null && price2 <= 0) throw bad('Preço de 2 unidades inválido');
   const ids = [...new Set((b.product_ids || []).map(Number).filter(Boolean))];
-  const vals = [name, dayList(b.days), price1, price2, optStr(b.start_time), optStr(b.end_time), optStr(b.start_date), optStr(b.end_date), b.active !== false && b.active !== '0', Math.floor(num(b.priority))];
+  const freeDelivery = b.free_delivery_enabled === true || b.free_delivery_enabled === '1' || b.free_delivery_enabled === 1;
+  const freeMin = Math.max(1, Math.floor(num(b.free_delivery_min_qty) || 2));
+  const freeNbs = [...new Set((b.free_delivery_neighborhood_ids || []).map(Number).filter(Boolean))];
+  if (freeDelivery && !freeNbs.length) throw bad('Marque pelo menos um bairro para a entrega grátis');
+  const vals = [name, dayList(b.days), price1, price2, optStr(b.start_time), optStr(b.end_time), optStr(b.start_date), optStr(b.end_date), b.active !== false && b.active !== '0', Math.floor(num(b.priority)), freeDelivery, freeMin];
   const r = await tx(async (c) => {
     const row = id
-      ? (await c.query('UPDATE promotions SET name=$1,days=$2,price1=$3,price2=$4,start_time=$5,end_time=$6,start_date=$7,end_date=$8,active=$9,priority=$10,updated_at=now() WHERE id=$11 RETURNING *', [...vals, id])).rows[0]
-      : (await c.query('INSERT INTO promotions(name,days,price1,price2,start_time,end_time,start_date,end_date,active,priority) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', vals)).rows[0];
+      ? (await c.query('UPDATE promotions SET name=$1,days=$2,price1=$3,price2=$4,start_time=$5,end_time=$6,start_date=$7,end_date=$8,active=$9,priority=$10,free_delivery_enabled=$11,free_delivery_min_qty=$12,updated_at=now() WHERE id=$13 RETURNING *', [...vals, id])).rows[0]
+      : (await c.query('INSERT INTO promotions(name,days,price1,price2,start_time,end_time,start_date,end_date,active,priority,free_delivery_enabled,free_delivery_min_qty) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *', vals)).rows[0];
     if (!row) throw bad('Promoção não encontrada', 404);
     await c.query('DELETE FROM promotion_products WHERE promotion_id=$1', [row.id]);
     for (const pid of ids) await c.query('INSERT INTO promotion_products(promotion_id,product_id) SELECT $1,id FROM products WHERE id=$2 ON CONFLICT DO NOTHING', [row.id, pid]);
-    await c.query('INSERT INTO audit_log(user_name,action,details) VALUES($1,$2,$3)', [req.user.name, 'promocao_salva', name]);
+    await c.query('DELETE FROM promotion_neighborhoods WHERE promotion_id=$1', [row.id]);
+    for (const nid of freeNbs) await c.query('INSERT INTO promotion_neighborhoods(promotion_id,neighborhood_id) SELECT $1,id FROM neighborhoods WHERE id=$2 ON CONFLICT DO NOTHING', [row.id, nid]);
+    await c.query('INSERT INTO audit_log(user_name,action,details) VALUES($1,$2,$3)', [req.user.name, 'promocao_salva', name + (freeDelivery ? ` · entrega grátis ${freeMin}+ em ${freeNbs.length} bairro(s)` : '')]);
     return row;
   });
   res.json(r);

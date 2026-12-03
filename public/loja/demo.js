@@ -56,7 +56,14 @@
   function load() { try { db = JSON.parse(localStorage.getItem(KEY)) || seed(); } catch (e) { db = seed(); } migrate(); }
   // Promoções e destaques de exemplo (só pré-visualização)
   function migrate() {
-    if (db.promotions) return;
+    if (db.promotions) {
+      db.promotions.forEach(function (p) {
+        if (p.free_delivery_enabled == null) p.free_delivery_enabled = false;
+        if (!p.free_delivery_min_qty) p.free_delivery_min_qty = 2;
+        if (!Array.isArray(p.free_delivery_neighborhood_ids)) p.free_delivery_neighborhood_ids = [];
+      });
+      return;
+    }
     var add = function (name, img) {
       var ex = db.products.find(function (p) { return p.name.toLowerCase() === name.toLowerCase(); }); if (ex) return ex.id;
       var p = Object.assign(P(++db.seq.prod, 1, name, 'un', 30, null, 10, 30, false), { image: img || '' }); db.products.push(p); return p.id;
@@ -66,8 +73,8 @@
     var w = ['Morango dos Deuses', 'Maracujá Supremo', 'Abacaxi Divino', 'Chocolate Trufado'].map(function (n) { return add(n); });
     db.seq.promo = 2; db.seq.hl = 0;
     db.promotions = [
-      { id: 1, name: 'TERÇA DA CAIPIRINHA DE LIMÃO', days: [2], price1: 25, price2: 40, start_time: null, end_time: null, start_date: null, end_date: null, active: true, priority: 0, product_ids: [c1, c2] },
-      { id: 2, name: 'QUARTA DO CAPETA!', days: [3], price1: 25, price2: 40, start_time: null, end_time: null, start_date: null, end_date: null, active: true, priority: 0, product_ids: w },
+      { id: 1, name: 'TERÇA DA CAIPIRINHA DE LIMÃO', days: [2], price1: 25, price2: 40, start_time: null, end_time: null, start_date: null, end_date: null, active: true, priority: 0, free_delivery_enabled: false, free_delivery_min_qty: 2, free_delivery_neighborhood_ids: [], product_ids: [c1, c2] },
+      { id: 2, name: 'QUARTA DO CAPETA!', days: [3], price1: 25, price2: 40, start_time: null, end_time: null, start_date: null, end_date: null, active: true, priority: 0, free_delivery_enabled: false, free_delivery_min_qty: 2, free_delivery_neighborhood_ids: [], product_ids: w },
     ];
     db.highlights = [];
     [[c1, 2], [c2, 2]].concat(w.map(function (id) { return [id, 3]; })).concat([[1, null], [3, null]]).forEach(function (x, i) {
@@ -129,7 +136,7 @@
     }
     if (path === 'auth/logout') { db.logged = false; return { ok: true }; }
     // ---------- público ----------
-    if (path === 'public/version') return { version: '2026.11.24-1 · baixa em lote, botão Entregue e baixa automática 2h' };
+    if (path === 'public/version') return { version: '2026.12.03-1 · entrega grátis por promoção e bairro' };
     if (path === 'public/store') {
       var show = s.show_sold_out === '1';
       return {
@@ -153,7 +160,7 @@
       });
       var pc = window.NSDPromo.priceCart(raw, db.promotions), sub = pc.subtotal;
       var items = pc.items.map(function (x) { var p = byId(db.products, x.product_id); return { product_id: x.product_id, name: x.name, quantity: x.quantity, unit_price: x.unit_price, unit_cost: num(p.current_cost), promotion: x.promotion }; });
-      var fee = num(s.free_delivery_above) > 0 && sub >= num(s.free_delivery_above) ? 0 : num(nb.delivery_fee);
+      var fee = window.NSDPromo.deliveryInfo(pc, db.promotions, nb.id, nb.delivery_fee, s.free_delivery_above).fee;
       var cust = db.customers.find(function (c) { return c.phone === phone; });
       if (!cust) { cust = { id: ++db.seq.cust, phone: phone, first_order_at: now() }; db.customers.push(cust); }
       Object.assign(cust, { name: name, neighborhood_id: nb.id, street: body.street, number: body.number, complement: body.complement || null, reference: body.reference || null, last_order_at: now() });
@@ -200,7 +207,10 @@
       if (method === 'GET') return db.promotions;
       if (method === 'DELETE') { db.promotions = db.promotions.filter(function (x) { return String(x.id) !== m[1]; }); return { ok: true }; }
       if (!String(body.name || '').trim()) err('Informe o nome da promoção'); if (!(num(body.price1) > 0)) err('Informe o preço de 1 unidade');
-      var pf = { name: String(body.name).trim(), days: (body.days || []).map(Number), price1: num(body.price1), price2: body.price2 === '' || body.price2 == null ? null : num(body.price2), start_time: body.start_time || null, end_time: body.end_time || null, start_date: body.start_date || null, end_date: body.end_date || null, active: body.active !== false, priority: num(body.priority), product_ids: (body.product_ids || []).map(Number) };
+      var freeDelivery = body.free_delivery_enabled === true || body.free_delivery_enabled === '1' || body.free_delivery_enabled === 1;
+      var freeNbs = (body.free_delivery_neighborhood_ids || []).map(Number).filter(Boolean);
+      if (freeDelivery && !freeNbs.length) err('Marque pelo menos um bairro para a entrega grátis');
+      var pf = { name: String(body.name).trim(), days: (body.days || []).map(Number), price1: num(body.price1), price2: body.price2 === '' || body.price2 == null ? null : num(body.price2), start_time: body.start_time || null, end_time: body.end_time || null, start_date: body.start_date || null, end_date: body.end_date || null, active: body.active !== false, priority: num(body.priority), free_delivery_enabled: freeDelivery, free_delivery_min_qty: Math.max(1, Math.floor(num(body.free_delivery_min_qty) || 2)), free_delivery_neighborhood_ids: freeNbs, product_ids: (body.product_ids || []).map(Number) };
       if (m[1]) return Object.assign(byId(db.promotions, m[1]), pf);
       var npr = Object.assign({ id: ++db.seq.promo }, pf); db.promotions.push(npr); return npr;
     }

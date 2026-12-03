@@ -67,3 +67,23 @@ describe("baixa automática como entregue", () => {
     expect(P.shouldAutoDeliver({ status: "cancelado", created_at: ago(300) }, { auto_deliver_hours_enabled: "1", auto_deliver_hours: "2" }, now)).toBe(false);
   });
 });
+
+describe("entrega grátis por quantidade e bairro", () => {
+  const gratis = { ...terca, free_delivery_enabled: true, free_delivery_min_qty: 2, free_delivery_neighborhood_ids: [1, 2] };
+  const priced = (lines: [number, number][]) => P.priceCart(lines.map(([id, q]) => ({ product_id: id, quantity: q, price: 30 })), [gratis], tue);
+  const fee = (lines: [number, number][], neighborhood = 1, base = 8, above = 0) => P.deliveryInfo(priced(lines), [gratis], neighborhood, base, above).fee;
+  it("dois drinks participantes dão entrega grátis no bairro marcado", () => expect(fee([[11, 2]])).toBe(0));
+  it("dois sabores da mesma promoção somam para atingir o mínimo", () => expect(fee([[11, 1], [21, 1]])).toBe(0));
+  it("um drink não atinge o mínimo de dois", () => expect(fee([[11, 1]])).toBe(8));
+  it("bairro não marcado mantém a taxa normal", () => expect(fee([[11, 2]], 3, 7)).toBe(7));
+  it("produtos fora da promoção não contam para o mínimo", () => expect(fee([[9, 2]])).toBe(8));
+  it("promoção fora do dia não zera a entrega", () => {
+    const pc = P.priceCart([{ product_id: 11, quantity: 2, price: 30 }], [gratis], wed);
+    expect(P.deliveryInfo(pc, [gratis], 1, 8, 0).fee).toBe(8);
+  });
+  it("sem bairros marcados a promoção não zera a entrega", () => {
+    const semBairro = { ...gratis, free_delivery_neighborhood_ids: [] }, pc = priced([[11, 2]]);
+    expect(P.deliveryInfo(pc, [semBairro], 1, 8, 0).fee).toBe(8);
+  });
+  it("mantém a regra geral de entrega grátis acima de um valor", () => expect(fee([[9, 1]], 3, 7, 25)).toBe(0));
+});

@@ -461,23 +461,25 @@
 
     async promocoes() {
       const PR = window.NSDPromo, D = PR.DAYS;
-      const [list, prods] = await Promise.all([api('/admin/promotions'), api('/admin/products')]);
+      const [list, prods, nbs] = await Promise.all([api('/admin/promotions'), api('/admin/products'), api('/admin/neighborhoods')]);
       const pname = (id) => (prods.find((p) => p.id == id) || {}).name || '(produto excluído)';
+      const nname = (id) => (nbs.find((n) => n.id == id) || {}).name || '(bairro removido)';
       const daysTxt = (d) => (!d || !d.length ? 'Todos os dias' : d.map((x) => D[x]).join(', '));
       const now = PR.spNow();
       const conflicts = () => { const m = {}; list.filter((p) => p.active).forEach((p) => p.product_ids.forEach((id) => (m[id] = (m[id] || []).concat(p)))); return Object.entries(m).filter(([, a]) => a.length > 1 && a.some((x, i) => a.some((y, j) => j > i && (!x.days.length || !y.days.length || x.days.some((d) => y.days.includes(d)))))); };
       const cf = conflicts();
       view.innerHTML = `<div class="toolbar"><button class="btn btn-primary" id="new">+ Nova promoção</button><span class="muted">Hoje é <b>${D[now.dow]}</b>, ${now.time} (horário de São Paulo)</span></div>
         ${cf.length ? `<div class="panel" style="border-color:#f59e0b"><b>⚠ Produto em mais de uma promoção no mesmo dia:</b> ${cf.map(([id, a]) => `${esc(pname(id))} (${a.map((x) => esc(x.name)).join(' × ')})`).join('; ')}. Vale a de <b>menor número de prioridade</b>.</div>` : ''}
-        <div class="table-wrap"><table><thead><tr><th>Promoção</th><th>Dias</th><th>Preços</th><th>Produtos participantes</th><th>Período</th><th>Status</th><th></th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th>Promoção</th><th>Dias</th><th>Preços</th><th>Entrega grátis</th><th>Produtos participantes</th><th>Período</th><th>Status</th><th></th></tr></thead><tbody>
         ${list.length ? list.map((p) => `<tr><td><b>${esc(p.name)}</b><br><span class="muted">prioridade ${p.priority}</span></td><td>${daysTxt(p.days)}${p.start_time || p.end_time ? `<br><span class="muted">${p.start_time || '00:00'}–${p.end_time || '23:59'}</span>` : ''}</td>
           <td>1 un: <b>${brl(p.price1)}</b>${+p.price2 ? `<br>2 un: <b>${brl(p.price2)}</b>` : ''}</td>
+          <td>${p.free_delivery_enabled ? `<span class="pill ok">🚚 ${p.free_delivery_min_qty || 2}+ drinks</span><br><span class="muted">${(p.free_delivery_neighborhood_ids || []).map((id) => esc(nname(id))).join(', ') || 'Nenhum bairro marcado'}</span>` : '<span class="muted">Não</span>'}</td>
           <td>${p.product_ids.length ? p.product_ids.map((id) => esc(pname(id))).join('<br>') : '<span class="pill warn">nenhum produto</span>'}</td>
           <td class="muted">${p.start_date || p.end_date ? `${p.start_date ? new Date(p.start_date + 'T12:00').toLocaleDateString('pt-BR') : '…'} até ${p.end_date ? new Date(p.end_date + 'T12:00').toLocaleDateString('pt-BR') : '…'}` : 'sem validade'}</td>
           <td>${!p.active ? '<span class="pill">desativada</span>' : PR.promoActive(p, now) ? '<span class="pill ok">valendo agora</span>' : '<span class="pill pink">ativa</span>'}</td>
-          <td><button class="btn btn-ghost btn-sm" data-edit="${p.id}">Editar</button> <button class="btn btn-ghost btn-sm" data-tog="${p.id}">${p.active ? 'Desativar' : 'Ativar'}</button> <button class="btn btn-ghost btn-sm" style="color:#fca5a5;border-color:#ef4444" data-del="${p.id}">Excluir</button></td></tr>`).join('') : '<tr><td colspan="7" class="muted">Nenhuma promoção ainda.</td></tr>'}</tbody></table></div>`;
-      const body = (p, extra = {}) => ({ name: p.name, days: p.days, price1: p.price1, price2: p.price2, start_time: p.start_time, end_time: p.end_time, start_date: p.start_date, end_date: p.end_date, active: p.active, priority: p.priority, product_ids: p.product_ids, ...extra });
-      const form = (p = { days: [], product_ids: [], active: true, priority: 0 }) => {
+          <td><button class="btn btn-ghost btn-sm" data-edit="${p.id}">Editar</button> <button class="btn btn-ghost btn-sm" data-tog="${p.id}">${p.active ? 'Desativar' : 'Ativar'}</button> <button class="btn btn-ghost btn-sm" style="color:#fca5a5;border-color:#ef4444" data-del="${p.id}">Excluir</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">Nenhuma promoção ainda.</td></tr>'}</tbody></table></div>`;
+      const body = (p, extra = {}) => ({ name: p.name, days: p.days, price1: p.price1, price2: p.price2, start_time: p.start_time, end_time: p.end_time, start_date: p.start_date, end_date: p.end_date, active: p.active, priority: p.priority, free_delivery_enabled: p.free_delivery_enabled, free_delivery_min_qty: p.free_delivery_min_qty, free_delivery_neighborhood_ids: p.free_delivery_neighborhood_ids, product_ids: p.product_ids, ...extra });
+      const form = (p = { days: [], product_ids: [], active: true, priority: 0, free_delivery_enabled: false, free_delivery_min_qty: 2, free_delivery_neighborhood_ids: [] }) => {
         modal(p.id ? 'Editar promoção' : 'Nova promoção', `<form class="form">
           <div class="field full"><label>Nome da promoção *</label><input name="name" required value="${esc(p.name || '')}" placeholder="Ex.: TERÇA DA CAIPIRINHA"></div>
           <div class="field full"><label>Dias da semana (nenhum marcado = todos os dias)</label><div class="chips">${D.map((d, i) => `<label class="chip"><input type="checkbox" name="days" value="${i}" ${p.days.includes(i) ? 'checked' : ''}><span>${d}</span></label>`).join('')}</div></div>
@@ -490,18 +492,29 @@
           <div class="field"><label>Data final (opcional)</label><input name="end_date" type="date" value="${esc(p.end_date || '')}"></div>
           <div class="field"><label>Status</label><select name="active"><option value="1">✅ Ativada</option><option value="0" ${p.active ? '' : 'selected'}>⛔ Desativada</option></select></div>
           <div class="field"><label>Prioridade (se o produto estiver em 2 promoções, vale o menor número)</label><input name="priority" type="number" value="${p.priority ?? 0}"></div>
+          <div class="field full" style="border:1px solid var(--line);border-radius:12px;padding:12px">
+            <label class="chk"><input type="checkbox" name="free_delivery_enabled" ${p.free_delivery_enabled ? 'checked' : ''}><span><b>🚚 Oferecer entrega grátis nesta promoção</b><br><small class="muted">Ex.: na compra de 2 ou mais drinks participantes, somente nos bairros marcados.</small></span></label>
+            <div id="freeOpts" ${p.free_delivery_enabled ? '' : 'hidden'}>
+              <div class="field"><label>A partir de quantos drinks participantes?</label><input name="free_delivery_min_qty" type="number" min="1" step="1" required value="${p.free_delivery_min_qty || 2}"></div>
+              <div class="field full"><label>Bairros com entrega grátis (<span id="nbc">0</span> marcados)</label><div class="chips">${nbs.map((n) => `<label class="chip"><input type="checkbox" name="free_delivery_neighborhood_ids" value="${n.id}" ${(p.free_delivery_neighborhood_ids || []).includes(n.id) ? 'checked' : ''}><span>${esc(n.name)}${n.active ? '' : ' (inativo)'}</span></label>`).join('')}</div></div>
+              <p class="muted">A taxa só zera quando o carrinho atinge a quantidade de itens desta promoção <b>e</b> o cliente escolhe um dos bairros marcados. Nos demais bairros, a taxa normal continua.</p>
+            </div>
+          </div>
           <div class="field full"><label>Produtos participantes (<span id="pc">0</span> marcados)</label><input class="search" id="pq" placeholder="Buscar produto…" style="margin-bottom:8px">
             <div class="pick">${prods.map((x) => `<label class="chk" data-n="${esc(x.name.toLowerCase())}"><input type="checkbox" name="product_ids" value="${x.id}" ${p.product_ids.includes(x.id) ? 'checked' : ''}> <span>${esc(x.name)} <span class="muted">· ${brl(+x.promo_price || x.sale_price)}</span></span></label>`).join('')}</div></div>
           <button class="btn btn-primary field full" type="submit">SALVAR PROMOÇÃO</button></form>`,
           async (_, f) => {
             const all = (n) => [...f.querySelectorAll(`[name=${n}]:checked`)].map((x) => +x.value), v = (n) => f[n].value;
-            await api('/admin/promotions' + (p.id ? '/' + p.id : ''), { method: p.id ? 'PUT' : 'POST', body: { name: v('name'), days: all('days'), product_ids: all('product_ids'), price1: v('price1'), price2: v('price2'), start_time: v('start_time'), end_time: v('end_time'), start_date: v('start_date'), end_date: v('end_date'), active: v('active') === '1', priority: v('priority') } });
+            await api('/admin/promotions' + (p.id ? '/' + p.id : ''), { method: p.id ? 'PUT' : 'POST', body: { name: v('name'), days: all('days'), product_ids: all('product_ids'), price1: v('price1'), price2: v('price2'), start_time: v('start_time'), end_time: v('end_time'), start_date: v('start_date'), end_date: v('end_date'), active: v('active') === '1', priority: v('priority'), free_delivery_enabled: f.free_delivery_enabled.checked, free_delivery_min_qty: v('free_delivery_min_qty'), free_delivery_neighborhood_ids: all('free_delivery_neighborhood_ids') } });
             toast('Promoção salva ✓'); pages.promocoes();
           });
         const f = $('#modalBody form'), upd = () => {
           const pr = { price1: +f.price1.value, price2: +f.price2.value };
           $('#calc').innerHTML = pr.price1 > 0 ? '🧮 Cálculo automático: ' + [1, 2, 3, 4, 5, 6].map((n) => `${n} un = <b>${brl(PR.groupTotal(pr, n))}</b>`).join(' · ') : 'Informe o preço de 1 unidade para ver o cálculo.';
           $('#pc').textContent = f.querySelectorAll('[name=product_ids]:checked').length;
+          $('#nbc').textContent = f.querySelectorAll('[name=free_delivery_neighborhood_ids]:checked').length;
+          $('#freeOpts').hidden = !f.free_delivery_enabled.checked;
+          f.free_delivery_min_qty.required = f.free_delivery_enabled.checked;
         };
         f.addEventListener('input', upd); f.addEventListener('change', upd); upd();
         $('#pq').oninput = (e) => { const t = e.target.value.toLowerCase(); f.querySelectorAll('.pick .chk').forEach((l) => (l.hidden = !l.dataset.n.includes(t))); };
@@ -710,6 +723,9 @@
         <li>Marque os <b>dias</b> (nenhum marcado = vale todos os dias).</li>
         <li>Coloque o <b>preço de 1 unidade</b> e o <b>preço de 2 unidades</b>. O sistema mostra o cálculo: a cada 2 unidades cobra o preço de 2, e 1 que sobrar cobra o preço de 1. Ex.: 25 / 40 → 3 un = R$ 65, 4 un = R$ 80.</li>
         <li>Marque os <b>produtos participantes</b> (use a busca). O cliente pode misturar sabores da mesma promoção: 1 caipirinha de limão + 1 cremosa = R$ 40.</li>
+        <li><b>Entrega grátis por promoção:</b> marque “Oferecer entrega grátis nesta promoção”, defina a quantidade mínima e marque somente os bairros participantes. Ex.: quantidade <b>2</b> + bairros <b>Centro</b> e <b>Campina</b> = na compra de 2 ou mais drinks participantes, a entrega fica grátis apenas nesses dois bairros.</li>
+        <li>Os drinks da mesma promoção somam para atingir a quantidade, mesmo com sabores diferentes. Produtos fora da promoção não contam. Em qualquer bairro não marcado, a taxa normal daquele bairro continua sendo cobrada.</li>
+        <li>A loja mostra a regra na faixa da promoção e, no fechamento do pedido, mostra “Entrega grátis” quando o cliente atingir a condição. O servidor confere quantidade, dia, horário e bairro antes de salvar o total.</li>
         <li>Se quiser, limite por <b>horário</b> (ex.: 18:00 às 23:59) e por <b>data inicial/final</b>.</li></ol><ul>
         <li>No dia certo, a loja mostra a faixa amarela da promoção e o preço promocional nos produtos. Nos outros dias volta sozinho ao preço normal.</li>
         <li>Produtos de promoções diferentes <b>não se misturam</b> no cálculo. Se um produto estiver em 2 promoções no mesmo dia, vale a de <b>menor número de prioridade</b> (o painel avisa).</li>

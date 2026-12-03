@@ -111,6 +111,13 @@ CREATE TABLE IF NOT EXISTS promotion_products (
   promotion_id INT NOT NULL REFERENCES promotions(id) ON DELETE CASCADE,
   product_id INT NOT NULL REFERENCES products(id), PRIMARY KEY (promotion_id, product_id)
 );
+-- Entrega grátis opcional por promoção: quantidade mínima e somente nos bairros escolhidos
+ALTER TABLE promotions ADD COLUMN IF NOT EXISTS free_delivery_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE promotions ADD COLUMN IF NOT EXISTS free_delivery_min_qty INT NOT NULL DEFAULT 2;
+CREATE TABLE IF NOT EXISTS promotion_neighborhoods (
+  promotion_id INT NOT NULL REFERENCES promotions(id) ON DELETE CASCADE,
+  neighborhood_id INT NOT NULL REFERENCES neighborhoods(id), PRIMARY KEY (promotion_id, neighborhood_id)
+);
 -- Destaques do topo do cardápio (não escondem nenhum produto)
 CREATE TABLE IF NOT EXISTS highlights (
   id SERIAL PRIMARY KEY, product_id INT NOT NULL REFERENCES products(id), days INT[] NOT NULL DEFAULT '{}',
